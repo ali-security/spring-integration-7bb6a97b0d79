@@ -17,9 +17,15 @@
 package org.springframework.integration.metadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.File;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Properties;
+import java.util.Set;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -88,6 +94,61 @@ public class PropertiesPersistingMetadataStoreTests {
 		assertThat(persistentProperties).isNotNull();
 		assertThat(persistentProperties.size()).isEqualTo(1);
 		assertThat(persistentProperties.get("foo")).isEqualTo("bar");
+	}
+
+	@Test
+	public void metadataStoreFileAndCreatedDirectoryAreOwnerOnly() throws Exception {
+		File baseDir = new File(this.folder.getRoot(), "secure-store");
+		File file = new File(baseDir, "metadata-store.properties");
+		PropertiesPersistingMetadataStore metadataStore = new PropertiesPersistingMetadataStore();
+		metadataStore.setBaseDirectory(baseDir.getAbsolutePath());
+		metadataStore.afterPropertiesSet();
+		metadataStore.put("lastProcessedId", "42");
+		metadataStore.close();
+
+		assertThat(file).exists();
+
+		assertThat(file).canRead().canWrite();
+		assertThat(baseDir).canRead().canWrite();
+		assertThat(baseDir.canExecute()).isTrue();
+	}
+
+	@Test
+	public void metadataStoreFileAndCreatedDirectoryHaveNoGroupOrOtherPosixPermissions() throws Exception {
+		assumeThat(FileSystems.getDefault().supportedFileAttributeViews()).contains("posix");
+		File baseDir = new File(this.folder.getRoot(), "posix-secure-store");
+		File file = new File(baseDir, "metadata-store.properties");
+		PropertiesPersistingMetadataStore metadataStore = new PropertiesPersistingMetadataStore();
+		metadataStore.setBaseDirectory(baseDir.getAbsolutePath());
+		metadataStore.afterPropertiesSet();
+		metadataStore.put("lastProcessedId", "42");
+		metadataStore.close();
+
+		assertThat(Files.getPosixFilePermissions(file.toPath()))
+				.containsExactlyInAnyOrder(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+		assertThat(Files.getPosixFilePermissions(baseDir.toPath()))
+				.containsExactlyInAnyOrder(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+						PosixFilePermission.OWNER_EXECUTE);
+	}
+
+	@Test
+	public void preExistingWorldReadableFileIsRestrictedButPreExistingDirectoryIsUntouched() throws Exception {
+		assumeThat(FileSystems.getDefault().supportedFileAttributeViews()).contains("posix");
+		File baseDir = this.folder.newFolder("shared-store");
+		Set<PosixFilePermission> sharedDirPermissions = PosixFilePermissions.fromString("rwxr-xr-x");
+		Files.setPosixFilePermissions(baseDir.toPath(), sharedDirPermissions);
+		File file = new File(baseDir, "metadata-store.properties");
+		assertThat(file.createNewFile()).isTrue();
+		Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-rw-rw-"));
+		PropertiesPersistingMetadataStore metadataStore = new PropertiesPersistingMetadataStore();
+		metadataStore.setBaseDirectory(baseDir.getAbsolutePath());
+		metadataStore.afterPropertiesSet();
+		metadataStore.put("lastProcessedId", "42");
+		metadataStore.close();
+
+		assertThat(Files.getPosixFilePermissions(file.toPath()))
+				.containsExactlyInAnyOrder(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+		assertThat(Files.getPosixFilePermissions(baseDir.toPath())).isEqualTo(sharedDirPermissions);
 	}
 
 }
